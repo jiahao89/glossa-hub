@@ -400,6 +400,106 @@ function parseDifyWorkflowOutputs(data, parsedTargetLangs = []) {
   };
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function collectStrings(val, out = []) {
+  if (typeof val === 'string') {
+    if (val) out.push(val);
+    return out;
+  }
+  if (Array.isArray(val)) {
+    val.forEach(item => collectStrings(item, out));
+    return out;
+  }
+  if (val && typeof val === 'object') {
+    Object.values(val).forEach(v => collectStrings(v, out));
+  }
+  return out;
+}
+
+/**
+ * Protect literal escaped sequences (such as `\\n`, `\n`, `\\t`, `\t`, `\\r`, `\r`)
+ * with collision-free opaque tokens before sending strings to an LLM, then restore
+ * them verbatim after JSON parsing so `JSON.parse()` or LLM normalization cannot
+ * strip a backslash level.
+ *
+ * Real control characters (e.g. actual LF `\x0a` newlines) are left untouched.
+ */
+function createEscapedSequenceProtector(seedValues = [], prefixBase = 'GH_ESC') {
+  const seedText = collectStrings(seedValues).join('\n');
+  let prefix = prefixBase;
+  let suffix = 0;
+  while (seedText.includes(`[[${prefix}_`)) {
+    suffix += 1;
+    prefix = `${prefixBase}_${suffix}`;
+  }
+
+  const seqToToken = new Map();
+  const tokenToSeq = new Map();
+  let nextIndex = 0;
+
+  const protectText = (str) => {
+    if (typeof str !== 'string' || !str) return str;
+    return str.replace(/\\+[nrt]/g, (match) => {
+      let token = seqToToken.get(match);
+      if (!token) {
+        token = `[[${prefix}_${nextIndex++}]]`;
+        seqToToken.set(match, token);
+        tokenToSeq.set(token, match);
+      }
+      return token;
+    });
+  };
+
+  const protectValue = (val) => {
+    if (typeof val === 'string') return protectText(val);
+    if (Array.isArray(val)) return val.map(protectValue);
+    if (val && typeof val === 'object') {
+      const next = {};
+      Object.entries(val).forEach(([k, v]) => {
+        next[k] = protectValue(v);
+      });
+      return next;
+    }
+    return val;
+  };
+
+  const restoreText = (str) => {
+    if (typeof str !== 'string' || tokenToSeq.size === 0) return str;
+    let out = str;
+    tokenToSeq.forEach((original, token) => {
+      const inner = token.slice(2, -2);
+      const pattern = new RegExp(`\\[\\[\\s*${escapeRegExp(inner)}\\s*\\]\\]`, 'g');
+      out = out.replace(pattern, () => original);
+    });
+    return out;
+  };
+
+  const restoreValue = (val) => {
+    if (typeof val === 'string') return restoreText(val);
+    if (Array.isArray(val)) return val.map(restoreValue);
+    if (val && typeof val === 'object') {
+      const next = {};
+      Object.entries(val).forEach(([k, v]) => {
+        next[k] = restoreValue(v);
+      });
+      return next;
+    }
+    return val;
+  };
+
+  return {
+    protectText,
+    protectValue,
+    restoreText,
+    restoreValue,
+    hasPlaceholders: () => tokenToSeq.size > 0,
+    getTokens: () => Array.from(tokenToSeq.keys()),
+  };
+}
+
 module.exports = {
   NON_LANG_KEYS,
   extractPlainString,
@@ -412,4 +512,5 @@ module.exports = {
   isTranslationObj,
   tryExtractAndParseJson,
   parseDifyWorkflowOutputs,
+  createEscapedSequenceProtector,
 };

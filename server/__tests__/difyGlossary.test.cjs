@@ -98,6 +98,60 @@ describe('AI Translation & Glossary Interception (/api/projects/:projectId/ai-tr
     }
   });
 
+  it('should preserve double-backslash \\\\n in AI translation output via placeholder protection', async () => {
+    const origFetch = global.fetch;
+    let sentTextToDify = '';
+    global.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/workflows/run')) {
+        const body = JSON.parse(opts.body);
+        sentTextToDify = body.inputs.text;
+        const sse = 'data: ' + JSON.stringify({
+          event: 'workflow_finished',
+          data: {
+            status: 'succeeded',
+            outputs: {
+              text: JSON.stringify({
+                'EN（英文）': sentTextToDify.replace('蜂鸣器 – 短鸣开始重置，长鸣确认完成', 'Buzzer – short beep'),
+              }),
+            },
+          },
+        }) + '\n\n';
+        const encoder = new TextEncoder();
+        return {
+          ok: true,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sse));
+              controller.close();
+            },
+          }),
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    try {
+      const sourceText = '蜂鸣器 – 短鸣开始重置，长鸣确认完成 \\\\n 3.如果设备曾与当前手机配对';
+      const res = await request(app)
+        .post('/api/projects/proj-default/ai-translate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          inputs: {
+            KW: 'KW_BUZZER_RESET',
+            text: sourceText,
+            target_languages: 'EN（英文）',
+          },
+        });
+
+      expect(res.status).toBe(200);
+      expect(sentTextToDify).toContain('[[GH_ESC_0]]');
+      expect(sentTextToDify).not.toContain('\\\\n');
+      expect(res.body['EN（英文）']).toBe('Buzzer – short beep \\\\n 3.如果设备曾与当前手机配对');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
   it('should generate KW correctly using backend helper endpoint', async () => {
     const origFetch = global.fetch;
     global.fetch = async (url) => {
