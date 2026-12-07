@@ -3,6 +3,7 @@ const {
   buildMatchedGlossaryTerms,
   parseDifyWorkflowOutputs,
   isKnownLanguageKey,
+  createEscapedSequenceProtector,
 } = require('../utils/translationHelper.cjs');
 
 describe('server/utils/translationHelper', () => {
@@ -98,5 +99,50 @@ describe('server/utils/translationHelper', () => {
     expect(parsed.ok).toBe(false);
     expect(parsed.status).toBe(500);
     expect(parsed.error).toContain('LLM quota exceeded');
+  });
+
+  it('protects \\\\n and \\n across inputs/glossary/existing_translations and restores them verbatim after JSON.parse', () => {
+    const src = '蜂鸣器 – 短鸣开始重置，长鸣确认完成 \\\\n 3.如果设备曾与当前手机配对';
+    const single = '第一行\\n第二行';
+    const realNewline = 'Line 1\nLine 2';
+
+    const protector = createEscapedSequenceProtector([src, single, realNewline]);
+    const protectedSrc = protector.protectText(src);
+    const protectedSingle = protector.protectText(single);
+    const protectedReal = protector.protectText(realNewline);
+
+    expect(protectedSrc).toBe('蜂鸣器 – 短鸣开始重置，长鸣确认完成 [[GH_ESC_0]] 3.如果设备曾与当前手机配对');
+    expect(protectedSingle).toBe('第一行[[GH_ESC_1]]第二行');
+    expect(protectedReal).toBe('Line 1\nLine 2');
+    expect(protector.hasPlaceholders()).toBe(true);
+
+    // Simulate LLM echoing the placeholder (even with accidental inner whitespace) inside JSON
+    const parsedOut = parseDifyWorkflowOutputs({
+      data: {
+        outputs: {
+          text: JSON.stringify({
+            'EN（英文）': 'Buzzer – short beep [[GH_ESC_0]] 3. If previously paired',
+            'FR（法）': 'Buzzer – bip court [[ GH_ESC_0 ]] 3. Si déjà jumelé',
+            'DE（德）': 'Zeile 1[[GH_ESC_1]]Zeile 2',
+          }),
+        },
+      },
+    });
+    expect(parsedOut.ok).toBe(true);
+
+    const restored = protector.restoreValue(parsedOut.resultObj);
+    expect(restored['EN（英文）']).toBe('Buzzer – short beep \\\\n 3. If previously paired');
+    expect(restored['FR（法）']).toBe('Buzzer – bip court \\\\n 3. Si déjà jumelé');
+    expect(restored['DE（德）']).toBe('Zeile 1\\nZeile 2');
+  });
+
+  it('avoids placeholder prefix collisions when source text already contains [[GH_ESC_', () => {
+    const tricky = 'Keep [[GH_ESC_0]] and \\\\n intact';
+    const protector = createEscapedSequenceProtector([tricky]);
+    const protectedText = protector.protectText(tricky);
+
+    expect(protectedText).toContain('[[GH_ESC_0]]');
+    expect(protectedText).toContain('[[GH_ESC_1_0]]');
+    expect(protector.restoreText(protectedText)).toBe(tricky);
   });
 });

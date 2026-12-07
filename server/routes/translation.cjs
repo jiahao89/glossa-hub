@@ -12,6 +12,7 @@ const {
   buildMatchedGlossaryTerms,
   parseDifyWorkflowOutputs,
   findMatchingNonEmptyValue,
+  createEscapedSequenceProtector,
 } = require('../utils/translationHelper.cjs');
 
 // Preferred Dify engine memory (avoid retrying broken endpoints for 45s on every term)
@@ -455,7 +456,7 @@ router.post('/projects/:projectId/ai-translate', authenticateToken, requireProje
       }
     }
 
-    const matchedTerms = buildMatchedGlossaryTerms(
+    const rawMatchedTerms = buildMatchedGlossaryTerms(
       glossaryTerms,
       zhCn,
       fullMatch,
@@ -463,9 +464,35 @@ router.post('/projects/:projectId/ai-translate', authenticateToken, requireProje
       fullMatchSource
     );
 
-    if (matchedTerms.length > 0) {
+    const escapeProtector = createEscapedSequenceProtector([
+      aiInputs.text,
+      aiInputs.zh_cn,
+      aiInputs.chinese,
+      aiInputs.context,
+      aiInputs.existing_translations,
+      rawMatchedTerms,
+    ]);
+
+    if (typeof aiInputs.text === 'string') aiInputs.text = escapeProtector.protectText(aiInputs.text);
+    if (typeof aiInputs.zh_cn === 'string') aiInputs.zh_cn = escapeProtector.protectText(aiInputs.zh_cn);
+    if (typeof aiInputs.chinese === 'string') aiInputs.chinese = escapeProtector.protectText(aiInputs.chinese);
+    if (typeof aiInputs.context === 'string') aiInputs.context = escapeProtector.protectText(aiInputs.context);
+    if (aiInputs.existing_translations && typeof aiInputs.existing_translations === 'object') {
+      aiInputs.existing_translations = escapeProtector.protectValue(aiInputs.existing_translations);
+    }
+
+    const protectedMatchedTerms = escapeProtector.protectValue(rawMatchedTerms);
+    let finalGlossaryTerms = protectedMatchedTerms.slice(0, 15);
+    if (escapeProtector.hasPlaceholders()) {
+      const placeholderRule = {
+        占位符保留规则: `文本中的 ${escapeProtector.getTokens().join('、')} 为程序转义控制符占位符，请在所有目标语种译文中 100% 原样保留，切勿翻译、删除或改动字符`,
+      };
+      finalGlossaryTerms = [placeholderRule, ...protectedMatchedTerms.slice(0, 14)];
+    }
+
+    if (finalGlossaryTerms.length > 0) {
       // 限制最多注入 15 条最相关的名词约束，防止 prompt 过大导致 LLM 推理卡顿 30+ 秒
-      aiInputs.glossary_context = JSON.stringify(matchedTerms.slice(0, 15), null, 2);
+      aiInputs.glossary_context = JSON.stringify(finalGlossaryTerms, null, 2);
     } else {
       aiInputs.glossary_context = "";
     }
@@ -549,9 +576,10 @@ router.post('/projects/:projectId/ai-translate', authenticateToken, requireProje
       return res.status(parsedOut.status || 500).json({ error: parsedOut.error });
     }
 
+    const restoredAiResult = escapeProtector.restoreValue(parsedOut.resultObj);
     const mergedResult = Object.keys(partialGlossaryTm).length > 0
-      ? { ...parsedOut.resultObj, ...partialGlossaryTm, _source: 'tm+ai' }
-      : parsedOut.resultObj;
+      ? { ...restoredAiResult, ...partialGlossaryTm, _source: 'tm+ai' }
+      : restoredAiResult;
 
     return res.json(mergedResult);
   } catch (err) {
