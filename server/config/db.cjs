@@ -310,7 +310,10 @@ async function initSqliteTables() {
             { code: 'CZ', name: 'CZ(捷克)' },
             { code: 'SE', name: '瑞典' },
             { code: 'NO', name: '挪威' },
-            { code: 'NL', name: '荷兰' }
+            { code: 'NL', name: '荷兰' },
+            { code: 'TH', name: '泰语' },
+            { code: 'FI', name: '芬兰语' },
+            { code: 'TR', name: '土耳其语' }
           ];
 
           const stmt = sqliteDb.prepare("INSERT OR IGNORE INTO languages (id, project_id, lang_code, lang_name, display_order, created_at) VALUES (?, 'proj-default', ?, ?, ?, datetime('now'))");
@@ -319,7 +322,7 @@ async function initSqliteTables() {
           });
           stmt.finalize((finErr) => {
             if (finErr) console.error('⚠️ 预置 SQLite 默认语言失败:', finErr.message);
-            else console.log('⚡ 成功预置迈金默认 16 个语种词典表');
+            else console.log('⚡ 成功预置迈金默认 19 个语种词典表');
             resolve();
           });
         } else {

@@ -26,9 +26,16 @@ export function findTranslationForLang(result, targetLang) {
     .trim();
   const targetClean = String(targetLang).replace(/[（()）]/g, '').replace(/语|文/g, '').trim();
   const codeMatch = String(targetLang).match(/^([A-Za-z]+)/);
-  const rawCode = codeMatch
+  const targetAlpha = String(targetLang).match(/^([A-Za-z\u00C0-\u024F]+)/);
+  const hasAccentedTarget = targetAlpha && codeMatch && targetAlpha[1].length > codeMatch[1].length;
+  const targetPrefixCode = codeMatch && !hasAccentedTarget && codeMatch[1].length >= 2 && codeMatch[1].length <= 3
     ? codeMatch[1].toUpperCase()
-    : (CHINESE_NAME_TO_CODE[nameClean] || CHINESE_NAME_TO_CODE[targetClean] || ENGLISH_NAME_TO_CODE[kLower(targetClean)] || '');
+    : '';
+  const rawCode = targetPrefixCode
+    || CHINESE_NAME_TO_CODE[nameClean]
+    || CHINESE_NAME_TO_CODE[targetClean]
+    || ENGLISH_NAME_TO_CODE[kLower(targetClean)]
+    || '';
   const code = CODE_ALIASES[rawCode] || rawCode;
 
   for (const [k, v] of Object.entries(result)) {
@@ -37,10 +44,12 @@ export function findTranslationForLang(result, targetLang) {
     const kClean = k.replace(/[（()）]/g, '').replace(/语|文/g, '').trim();
 
     // Extract the code prefix from the key too, so "EN（英文）" matches target "EN".
-    // Only short prefixes (≤3 chars) count as codes; longer words are language names.
+    // Only short prefixes (2-3 ASCII chars without accented suffix) count as codes; longer words are language names.
     const kCodeMatch = k.match(/^([A-Za-z]+)/);
     const kCodeRaw = kCodeMatch ? kCodeMatch[1].toUpperCase() : '';
-    const kCode = kCodeRaw.length > 0 && kCodeRaw.length <= 3 ? kCodeRaw : '';
+    const kFullAlpha = k.match(/^([A-Za-z\u00C0-\u024F]+)/);
+    const kHasAccentedSuffix = kFullAlpha && kFullAlpha[1].length > kCodeRaw.length;
+    const kCode = !kHasAccentedSuffix && kCodeRaw.length >= 2 && kCodeRaw.length <= 3 ? kCodeRaw : '';
     // Map common English / Chinese language names to codes, so "TH" / "Thai" matches "泰语"
     const kCodeFromName = ENGLISH_NAME_TO_CODE[kLower(kClean)]
       || CHINESE_NAME_TO_CODE[kClean]
@@ -69,12 +78,14 @@ const CHINESE_NAME_TO_CODE = {
   葡萄牙: 'PT', 葡: 'PT', 韩: 'KO', 日: 'JP', 俄罗斯: 'RU', 俄: 'RU',
   波兰: 'PL', 波: 'PL', 丹麦: 'DA', 捷克: 'CZ',
   瑞典: 'SE', 挪威: 'NO', 荷兰: 'NL', 泰: 'TH',
+  芬兰: 'FI', 土耳其: 'TR',
 };
 
 /** Equivalent ISO-639-1 / regional codes mapped to canonical GlossaHub codes. */
 const CODE_ALIASES = {
   JA: 'JP', SV: 'SE', CS: 'CZ', NB: 'NO', NN: 'NO',
   TW: 'TC', CHT: 'TC', ZH_TW: 'TC',
+  FIN: 'FI', TUR: 'TR',
 };
 
 /** Common English language names the AI may return, mapped to ISO-like codes. */
@@ -84,6 +95,8 @@ const ENGLISH_NAME_TO_CODE = {
   korean: 'KO', japanese: 'JP', russian: 'RU', polish: 'PL',
   danish: 'DA', czech: 'CZ', swedish: 'SE', norwegian: 'NO', dutch: 'NL',
   thai: 'TH', thailand: 'TH',
+  finnish: 'FI', finland: 'FI', suomi: 'FI',
+  turkish: 'TR', turkey: 'TR', turkiye: 'TR', 'türkiye': 'TR', 'türkçe': 'TR',
 };
 
 /**
@@ -93,7 +106,7 @@ const ENGLISH_NAME_TO_CODE = {
 export const DEFAULT_TARGET_LANGUAGES = [
   'EN（英文）', 'FR（法）', 'DE（德）', 'ES（西班牙）', 'IT（意大利）', 'PT（葡萄牙）', 
   'KO（韩）', 'JP（日）', 'RU（俄罗斯）', 'PL（波兰）', 'TC（繁）', 'DA（丹麦）', 
-  'CZ(捷克)', '瑞典', '挪威', '荷兰', '泰语'
+  'CZ(捷克)', '瑞典', '挪威', '荷兰', '泰语', '芬兰语', '土耳其语'
 ];
 
 /**

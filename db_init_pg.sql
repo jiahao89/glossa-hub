@@ -180,7 +180,10 @@ VALUES
 ('lang-cz', 'proj-default', 'CZ', 'CZ(捷克)', 12),
 ('lang-se', 'proj-default', 'SE', '瑞典', 13),
 ('lang-no', 'proj-default', 'NO', '挪威', 14),
-('lang-nl', 'proj-default', 'NL', '荷兰', 15)
+('lang-nl', 'proj-default', 'NL', '荷兰', 15),
+('lang-th', 'proj-default', 'TH', '泰语', 16),
+('lang-fi', 'proj-default', 'FI', '芬兰语', 17),
+('lang-tr', 'proj-default', 'TR', '土耳其语', 18)
 ON CONFLICT (project_id, lang_code) DO NOTHING;
 
 -- 13. Glossary Tables

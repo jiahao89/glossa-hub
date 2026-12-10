@@ -4,7 +4,8 @@ import {
   extractExistingTranslations,
   formatExistingReferenceContext,
   mergeTranslations,
-  buildBatchTranslatePreview
+  buildBatchTranslatePreview,
+  DEFAULT_TARGET_LANGUAGES
 } from '../languageHelper';
 
 describe('findTranslationForLang', () => {
@@ -55,6 +56,27 @@ describe('findTranslationForLang', () => {
     expect(findTranslationForLang({ NL: 'Uit' }, '荷兰')).toBe('Uit');
     expect(findTranslationForLang({ JA: 'オフ' }, 'JP（日）')).toBe('オフ');
     expect(findTranslationForLang({ CS: 'Vypnuto' }, 'CZ(捷克)')).toBe('Vypnuto');
+  });
+
+  it('matches Finnish and Turkish across ISO codes, English names, native names, and Chinese labels', () => {
+    expect(DEFAULT_TARGET_LANGUAGES).toContain('芬兰语');
+    expect(DEFAULT_TARGET_LANGUAGES).toContain('土耳其语');
+
+    expect(findTranslationForLang({ FI: 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ fi: 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ FIN: 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ Finnish: 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ Suomi: 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ 'FI（芬兰）': 'Sulje' }, '芬兰语')).toBe('Sulje');
+    expect(findTranslationForLang({ '芬兰': 'Sulje' }, '芬兰语')).toBe('Sulje');
+
+    expect(findTranslationForLang({ TR: 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ tr: 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ TUR: 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ Turkish: 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ 'Türkçe': 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ 'TR（土耳其）': 'Kapat' }, '土耳其语')).toBe('Kapat');
+    expect(findTranslationForLang({ '土耳其': 'Kapat' }, '土耳其语')).toBe('Kapat');
   });
 
   it('ignores internal metadata keys such as _source and error', () => {
