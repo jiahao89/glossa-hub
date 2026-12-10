@@ -41,3 +41,8 @@ videos/
 
 glossahub.db-shm
 glossahub.db-wal
+
+# Python bytecode & agent scratch files
+__pycache__/
+*.pyc
+.gemini/

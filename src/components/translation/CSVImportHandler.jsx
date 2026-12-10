@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useToast } from '../Toast';
 import GlossaModal from '../GlossaModal';
-import { parseCSV, fuzzyFindIndex } from '../../utils/csvHelper';
+import { parseCSVWithDiagnostics, fuzzyFindIndex } from '../../utils/csvHelper';
 import { apiFetch } from '../../utils/api';
 import { Upload } from 'lucide-react';
 
@@ -28,7 +28,7 @@ export default function CSVImportHandler({ selectedTableId, currentRecords, targ
     reader.onload = async (e) => {
       try {
         const text = e.target.result;
-        const parsedRows = parseCSV(text);
+        const { rows: parsedRows, diagnostics } = parseCSVWithDiagnostics(text);
         if (parsedRows.length === 0) {
           toast.error('CSV 文件中没有有效数据！');
           return;
@@ -199,11 +199,19 @@ export default function CSVImportHandler({ selectedTableId, currentRecords, targ
         });
 
         if (added.length === 0 && modified.length === 0 && !orderChanged) {
-          toast.info(`没有检测到变化（${unchanged.length} 条一致，${removed.length} 条不在CSV中）`);
+          if (diagnostics.hasSevereIssues) {
+            toast.error(`没有检测到词条内容变化（${unchanged.length} 条一致），但 CSV 存在引号未闭合或疑似跨行合并，请核对源文件！`, { duration: 8000 });
+          } else {
+            toast.info(`没有检测到变化（${unchanged.length} 条一致，${removed.length} 条不在CSV中）`);
+          }
           return;
         }
 
-        setImportDiff({ added, modified, unchanged, removed, csvRecords, orderChanged });
+        if (diagnostics.hasSevereIssues) {
+          toast.error('检测到 CSV 引号未闭合或疑似跨行合并，请在预览中核对异常行！', { duration: 8000 });
+        }
+
+        setImportDiff({ added, modified, unchanged, removed, csvRecords, orderChanged, diagnostics });
         setImportPreviewOpen(true);
       } catch (err) {
         toast.error(`解析 CSV 失败: ${err.message}`);
@@ -333,6 +341,54 @@ export default function CSVImportHandler({ selectedTableId, currentRecords, targ
           }
         >
           <div style={{ marginBottom: '1rem', padding: '0.8rem', background: 'var(--bg-panel)', borderRadius: '6px' }}>
+            {importDiff.diagnostics?.hasWarnings && (
+              <div
+                data-testid="csv-import-diagnostics"
+                style={{
+                  marginBottom: '1rem',
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: '6px',
+                  border: importDiff.diagnostics.hasSevereIssues ? '1px solid var(--red)' : '1px solid #f59e0b',
+                  background: importDiff.diagnostics.hasSevereIssues ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.08)',
+                  fontSize: '0.82rem',
+                  lineHeight: 1.5,
+                }}
+              >
+                <div style={{ fontWeight: 600, color: importDiff.diagnostics.hasSevereIssues ? 'var(--red)' : '#b45309', marginBottom: '0.35rem' }}>
+                  {importDiff.diagnostics.hasSevereIssues
+                    ? '⚠️ 检测到 CSV 格式异常，可能存在多行被吞并进单个单元格'
+                    : '⚠️ 检测到 CSV 存在轻微格式问题（已自动容错解析）'}
+                </div>
+                <div style={{ color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                  原始文本共约 {importDiff.diagnostics.physicalLineCount} 行，共解析出 {importDiff.csvRecords.length} 条有效词条。
+                </div>
+                <ul style={{ margin: '0.25rem 0 0 1.1rem', padding: 0 }}>
+                  {importDiff.diagnostics.unclosedQuote && (
+                    <li>存在未闭合的双引号（一直延续到文件末尾），后续词条可能已被合并或丢失。</li>
+                  )}
+                  {importDiff.diagnostics.suspiciousMultilineRows.slice(0, 3).map((item, idx) => (
+                    <li key={`multi-${idx}`}>
+                      第 {item.startLine}~{item.endLine} 行跨越多行（共 {item.lineCount} 行）且疑似包含被吞并的 CSV 记录
+                      {item.preview ? `（${item.preview}...）` : ''}，建议先检查并修复源 CSV 对应行的双引号。
+                    </li>
+                  ))}
+                  {importDiff.diagnostics.columnMismatchRows.length > 0 && (
+                    <li>
+                      共 {importDiff.diagnostics.columnMismatchRows.length} 行的列数与表头（{importDiff.diagnostics.expectedColCount} 列）不一致（如第{' '}
+                      {importDiff.diagnostics.columnMismatchRows.slice(0, 3).map(item => `${item.line}行(${item.colCount}列)`).join('、')}
+                      {importDiff.diagnostics.columnMismatchRows.length > 3 ? ' 等' : ''}）。
+                    </li>
+                  )}
+                  {importDiff.diagnostics.strayQuotes.length > 0 && (
+                    <li>
+                      检测到 {importDiff.diagnostics.strayQuotes.length} 处字段内未转义双引号（如第{' '}
+                      {importDiff.diagnostics.strayQuotes.slice(0, 3).map(item => `${item.line}行`).join('、')}
+                      {importDiff.diagnostics.strayQuotes.length > 3 ? ' 等' : ''}），已按普通字符保留以防止吞并后续行。
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
             <div style={{ display: 'flex', gap: '2rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
               <div><strong>新增词条：</strong> <span style={{ color: 'var(--green)' }}>{importDiff.added.length} 条</span></div>
               <div><strong>修改词条：</strong> <span style={{ color: 'var(--blue)' }}>{importDiff.modified.length} 条</span></div>

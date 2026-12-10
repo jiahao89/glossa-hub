@@ -16,7 +16,6 @@
     "test:e2e": "node e2e/e2e-runner.cjs"
   },
   "dependencies": {
-    "@heroui/react": "^3.2.1",
     "@heroui/styles": "^3.2.1",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
