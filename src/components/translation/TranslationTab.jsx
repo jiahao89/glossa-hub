@@ -41,8 +41,21 @@ export default function TranslationTab({
         const res = await apiFetch('/api/projects/proj-default/languages');
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
-          if (data && data.length > 0) {
-            setTargetLanguagesList(data.map(item => item.lang_name));
+          if (Array.isArray(data) && data.length > 0) {
+            const loadedLangs = data.map(item => item.lang_name);
+            setTargetLanguagesList(loadedLangs);
+            setVisibleLanguages(prev => {
+              const loadedSet = new Set(loadedLangs);
+              const filtered = prev.filter(l => loadedSet.has(l));
+              if (typeof window !== 'undefined' && window.innerWidth < 1000) {
+                return filtered.length > 0
+                  ? filtered
+                  : (loadedLangs.includes('EN（英文）') ? ['EN（英文）'] : loadedLangs.slice(0, 1));
+              }
+              const defaultSet = new Set(DEFAULT_TARGET_LANGUAGES);
+              const newlyAdded = loadedLangs.filter(l => !defaultSet.has(l) && !filtered.includes(l));
+              return [...filtered, ...newlyAdded];
+            });
           }
         }
       } catch (err) {

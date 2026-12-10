@@ -29,7 +29,7 @@ describe('/api/tables/:id/export-csv - 导出 CSV', () => {
       [
         term1Id,
         testVersionId,
-        JSON.stringify({ 'EN（英文）': 'First English', 'JP（日）': '日文一' })
+        JSON.stringify({ 'EN（英文）': 'First English', 'JP（日）': '日文一', '芬兰语': 'Ensimmäinen', '土耳其语': 'Birinci' })
       ]
     );
 
@@ -72,6 +72,8 @@ describe('/api/tables/:id/export-csv - 导出 CSV', () => {
 
     // Remaining columns must equal TARGET_LANGUAGES
     expect(headers.slice(2)).toEqual(TARGET_LANGUAGES);
+    expect(headers).toContain('芬兰语');
+    expect(headers).toContain('土耳其语');
   });
 
   it('CSV 正确转义含有逗号的字段并按原始 sort_order 顺序导出', async () => {
@@ -87,6 +89,8 @@ describe('/api/tables/:id/export-csv - 导出 CSV', () => {
     // Row 1 should have KW_FIRST
     expect(lines[1]).toContain('KW_FIRST');
     expect(lines[1]).toContain('中文一');
+    expect(lines[1]).toContain('Ensimmäinen');
+    expect(lines[1]).toContain('Birinci');
     expect(lines[1]).not.toContain('页面A');
     expect(lines[1]).not.toContain('负责人A');
 

@@ -374,4 +374,80 @@ describe('Batch translate excluded-language deadlock & isolation', () => {
       expect(screen.getByText(/AI 未返回目标语种（泰语）的有效译文/)).toBeInTheDocument();
     });
   });
+
+  it('syncs visible language columns dynamically and fills Finnish and Turkish translations via batch translate', async () => {
+    const langsWithFiTr = [
+      { lang_name: 'EN（英文）' },
+      { lang_name: '芬兰语' },
+      { lang_name: '土耳其语' },
+    ];
+    mockFetch.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes('/languages')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => langsWithFiTr });
+      }
+      if (u.includes('/dify')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ apiKeyConfigured: true }) });
+      }
+      if (u === '/api/tables') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => TABLES });
+      }
+      if (u.includes('/api/tables/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            records: [
+              {
+                id: 'rec-fi-tr',
+                recordId: 'rec-fi-tr',
+                status: 'DRAFT',
+                fields: { KW: 'KW_CADENCE', 'CN（中文）': '踏频', 'EN（英文）': 'Cadence', '芬兰语': '', '土耳其语': '' },
+              },
+            ],
+            total: 1,
+          }),
+        });
+      }
+      if (u.includes('/ai-translate')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ FI: 'Kadenssi', Turkish: 'Kadans' }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+
+    render(
+      <ToastProvider>
+        <TranslationTab difyConnected={true} projectRole="owner" selectedTableId="tbl-br-light" />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('踏频')).toBeInTheDocument();
+      expect(screen.getByText('芬兰语')).toBeInTheDocument();
+      expect(screen.getByText('土耳其语')).toBeInTheDocument();
+    });
+
+    // Visible columns count matches synced 3 languages + 0 visible optional base columns (3/5)
+    expect(screen.getByText('显示列 (3/5)')).toBeInTheDocument();
+
+    const row = screen.getByText('踏频').closest('tr');
+    fireEvent.click(row.querySelector('input[type="checkbox"]'));
+    fireEvent.click(screen.getByText('AI 翻译所选 (1)').closest('button'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /开始 Dify 翻译 \(1\)/ })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /开始 Dify 翻译 \(1\)/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Kadenssi')).toBeInTheDocument();
+      expect(screen.getByText('Kadans')).toBeInTheDocument();
+      expect(screen.getByText(/批量翻译全部完成/)).toBeInTheDocument();
+    });
+  });
 });

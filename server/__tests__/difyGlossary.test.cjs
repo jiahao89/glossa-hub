@@ -1,6 +1,7 @@
 const request = require('supertest');
 const app = require('../app.cjs');
 const { ensureDbInit, db } = require('../config/db.cjs');
+const { invalidateGlossaryCache } = require('../services/glossaryCache.cjs');
 
 describe('AI Translation & Glossary Interception (/api/projects/:projectId/ai-translate)', () => {
   let adminToken = '';
@@ -50,6 +51,7 @@ describe('AI Translation & Glossary Interception (/api/projects/:projectId/ai-tr
        VALUES ('gt-term-close', $1, '关闭', 'close', '', datetime('now'), '{"EN（英文）":"close","FR（法）":"fermer"}')`,
       [testTableId]
     );
+    invalidateGlossaryCache('proj-default');
 
     const origFetch = global.fetch;
     let calledDifyInputs = null;
@@ -93,6 +95,57 @@ describe('AI Translation & Glossary Interception (/api/projects/:projectId/ai-tr
       expect(calledDifyInputs.target_languages).toBe('泰语');
       expect(res.body.TH).toBe('ปิด');
       expect(res.body._source).not.toBe('tm');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('should fall through to Dify for missing Finnish and Turkish and merge with partial glossary hit', async () => {
+    invalidateGlossaryCache('proj-default');
+
+    const origFetch = global.fetch;
+    let calledDifyInputs = null;
+    global.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('/workflows/run')) {
+        const body = JSON.parse(opts.body);
+        calledDifyInputs = body.inputs;
+        const sse = 'data: ' + JSON.stringify({
+          event: 'workflow_finished',
+          data: { status: 'succeeded', outputs: { text: '{"FI":"Sulje","Turkish":"Kapat"}' } },
+        }) + '\n\n';
+        const encoder = new TextEncoder();
+        return {
+          ok: true,
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sse));
+              controller.close();
+            },
+          }),
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    try {
+      const res = await request(app)
+        .post('/api/projects/proj-default/ai-translate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          inputs: {
+            KW: 'KW_OFF',
+            text: '关闭',
+            target_languages: 'EN（英文）,芬兰语,土耳其语',
+          },
+        });
+
+      expect(res.status).toBe(200);
+      expect(calledDifyInputs).toBeTruthy();
+      expect(calledDifyInputs.target_languages).toBe('芬兰语,土耳其语');
+      expect(res.body['EN（英文）']).toBe('close');
+      expect(res.body.FI).toBe('Sulje');
+      expect(res.body.Turkish).toBe('Kapat');
+      expect(res.body._source).toBe('tm+ai');
     } finally {
       global.fetch = origFetch;
     }

@@ -14,6 +14,7 @@ const CHINESE_NAME_TO_CODE = {
   葡萄牙: 'PT', 葡: 'PT', 韩: 'KO', 日: 'JP', 俄罗斯: 'RU', 俄: 'RU',
   波兰: 'PL', 波: 'PL', 丹麦: 'DA', 捷克: 'CZ',
   瑞典: 'SE', 挪威: 'NO', 荷兰: 'NL', 泰: 'TH',
+  芬兰: 'FI', 土耳其: 'TR',
 };
 
 const ENGLISH_NAME_TO_CODE = {
@@ -22,16 +23,20 @@ const ENGLISH_NAME_TO_CODE = {
   korean: 'KO', japanese: 'JP', russian: 'RU', polish: 'PL',
   danish: 'DA', czech: 'CZ', swedish: 'SE', norwegian: 'NO', dutch: 'NL',
   thai: 'TH', thailand: 'TH',
+  finnish: 'FI', finland: 'FI', suomi: 'FI',
+  turkish: 'TR', turkey: 'TR', turkiye: 'TR', 'türkiye': 'TR', 'türkçe': 'TR',
 };
 
 const CODE_ALIASES = {
   JA: 'JP', SV: 'SE', CS: 'CZ', NB: 'NO', NN: 'NO',
   TW: 'TC', CHT: 'TC', ZH_TW: 'TC',
+  FIN: 'FI', TUR: 'TR',
 };
 
 const KNOWN_CODES = new Set([
   'EN', 'CN', 'TC', 'FR', 'DE', 'ES', 'IT', 'PT',
   'KO', 'JP', 'RU', 'PL', 'DA', 'CZ', 'SE', 'NO', 'NL', 'TH',
+  'FI', 'TR',
 ]);
 
 /** Extract plain string from a glossary cell (string, `{ text }`, or array). */
@@ -60,7 +65,9 @@ function normalizeLangDescriptor(label) {
     .replace(/语|文/g, '')
     .trim();
   const kClean = str.replace(/[（()）]/g, '').replace(/语|文/g, '').trim();
-  const prefixCode = rawPrefix.length > 0 && rawPrefix.length <= 3 ? rawPrefix : '';
+  const fullAlphaMatch = str.match(/^([A-Za-z\u00C0-\u024F]+)/);
+  const hasAccentedSuffix = fullAlphaMatch && fullAlphaMatch[1].length > rawPrefix.length;
+  const prefixCode = !hasAccentedSuffix && rawPrefix.length >= 2 && rawPrefix.length <= 3 ? rawPrefix : '';
   const codeFromEnglish = ENGLISH_NAME_TO_CODE[kClean.toLowerCase()] || '';
   const codeFromChinese = CHINESE_NAME_TO_CODE[nameClean] || CHINESE_NAME_TO_CODE[kClean] || '';
   const rawCode = prefixCode || codeFromEnglish || codeFromChinese || '';

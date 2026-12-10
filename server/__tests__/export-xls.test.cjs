@@ -31,19 +31,19 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
       [
         canonicalTermId,
         testVersionId,
-        JSON.stringify({ 'EN（英文）': 'Speed', 'JP（日）': '速度', '瑞典': 'hastighet' })
+        JSON.stringify({ 'EN（英文）': 'Speed', 'JP（日）': '速度', '瑞典': 'hastighet', '芬兰语': 'Nopeus', '土耳其语': 'Hız' })
       ]
     );
 
     // Row 2: uses an older legacy alias — should be remapped to its canonical column.
-    // Per constants.cjs LEGACY_TO_NEW_LANG_MAP, "英文" -> "EN（英文）", "日" -> "JP（日）".
+    // Per constants.cjs LEGACY_TO_NEW_LANG_MAP, "英文" -> "EN（英文）", "日" -> "JP（日）", "FI" -> "芬兰语", "土耳其：" -> "土耳其语".
     await db.run(
       `INSERT OR IGNORE INTO terms (id, version_id, kw, context, owner, zh_cn, translations, translations_meta, updated_at, is_locked, status)
        VALUES ($1, $2, 'KW_LEGACY', '测试', '标题', '遗留键', ?, '{}', datetime('now'), 0, 'DRAFT')`,
       [
         legacyAliasTermId,
         testVersionId,
-        JSON.stringify({ '英文': 'Velocity', '日': 'スピード' })
+        JSON.stringify({ '英文': 'Velocity', '日': 'スピード', 'FI': 'Nopeus', '土耳其：': 'Hız' })
       ]
     );
   });
@@ -68,6 +68,8 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
     // 剩余列必须精确等于规范 TARGET_LANGUAGES，不允许出现旧版的"瑞典："/"荷兰："/"土耳其："
     const langCols = headers.slice(4);
     expect(langCols).toEqual(TARGET_LANGUAGES);
+    expect(langCols).toContain('芬兰语');
+    expect(langCols).toContain('土耳其语');
     expect(langCols).not.toContain('土耳其：');
     expect(langCols).not.toContain('瑞典：');
     expect(langCols).not.toContain('荷兰：');
@@ -87,9 +89,13 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
     const enIdx = headers.indexOf('EN（英文）') + 1;
     const jpIdx = headers.indexOf('JP（日）') + 1;
     const seIdx = headers.indexOf('瑞典') + 1;
+    const fiIdx = headers.indexOf('芬兰语') + 1;
+    const trIdx = headers.indexOf('土耳其语') + 1;
     expect(enIdx).toBeGreaterThan(4);
     expect(jpIdx).toBeGreaterThan(4);
     expect(seIdx).toBeGreaterThan(4);
+    expect(fiIdx).toBeGreaterThan(4);
+    expect(trIdx).toBeGreaterThan(4);
 
     let targetRow = null;
     worksheet.eachRow((row, rowNumber) => {
@@ -102,6 +108,8 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
     expect(targetRow.getCell(enIdx).value).toBe('Speed');
     expect(targetRow.getCell(jpIdx).value).toBe('速度');
     expect(targetRow.getCell(seIdx).value).toBe('hastighet');
+    expect(targetRow.getCell(fiIdx).value).toBe('Nopeus');
+    expect(targetRow.getCell(trIdx).value).toBe('Hız');
   });
 
   it('遗留别名键映射回规范列并支持高亮', async () => {
@@ -121,6 +129,8 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
     const headers = worksheet.getRow(1).values.filter(Boolean);
     const enIdx = headers.indexOf('EN（英文）') + 1;
     const jpIdx = headers.indexOf('JP（日）') + 1;
+    const fiIdx = headers.indexOf('芬兰语') + 1;
+    const trIdx = headers.indexOf('土耳其语') + 1;
 
     let targetRow = null;
     worksheet.eachRow((row, rowNumber) => {
@@ -132,6 +142,8 @@ describe('Bug-regression /api/tables/:id/export-xls + /api/dashboard/stats', () 
     expect(targetRow).toBeDefined();
     expect(targetRow.getCell(enIdx).value).toBe('Velocity');
     expect(targetRow.getCell(jpIdx).value).toBe('スピード');
+    expect(targetRow.getCell(fiIdx).value).toBe('Nopeus');
+    expect(targetRow.getCell(trIdx).value).toBe('Hız');
     // Check highlight fill
     expect(targetRow.getCell(1).fill?.fgColor?.argb).toBe('FFDCFCE7');
   });

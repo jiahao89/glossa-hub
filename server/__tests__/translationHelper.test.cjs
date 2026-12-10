@@ -91,6 +91,39 @@ describe('server/utils/translationHelper', () => {
     expect(wrappedThai).toEqual({ ok: true, resultObj: { TH: 'ปิด' } });
   });
 
+  it('recognizes Finnish and Turkish across Chinese names, ISO codes, English names, and Turkish diacritics', () => {
+    const resolved = resolveGlossaryTranslations(
+      legacyGlossaryClose,
+      ['EN（英文）', '芬兰语', '土耳其语'],
+      {}
+    );
+    expect(resolved.isComplete).toBe(false);
+    expect(resolved.tmTranslations).toEqual({ 'EN（英文）': 'close' });
+    expect(resolved.missingFromGlossary).toEqual(['芬兰语', '土耳其语']);
+
+    expect(isKnownLanguageKey('芬兰语', ['芬兰语'])).toBe(true);
+    expect(isKnownLanguageKey('土耳其语', ['土耳其语'])).toBe(true);
+    expect(isKnownLanguageKey('FI')).toBe(true);
+    expect(isKnownLanguageKey('FIN')).toBe(true);
+    expect(isKnownLanguageKey('Finnish')).toBe(true);
+    expect(isKnownLanguageKey('TR')).toBe(true);
+    expect(isKnownLanguageKey('TUR')).toBe(true);
+    expect(isKnownLanguageKey('Turkish')).toBe(true);
+    expect(isKnownLanguageKey('Türkçe')).toBe(true);
+
+    const flatFiTr = parseDifyWorkflowOutputs(
+      { data: { outputs: { FI: 'Sulje', TR: 'Kapat' } } },
+      ['芬兰语', '土耳其语']
+    );
+    expect(flatFiTr).toEqual({ ok: true, resultObj: { FI: 'Sulje', TR: 'Kapat' } });
+
+    const wrappedFiTr = parseDifyWorkflowOutputs(
+      { data: { outputs: { text: '```json\n{"Finnish": "Sulje", "Türkçe": "Kapat"}\n```' } } },
+      ['芬兰语', '土耳其语']
+    );
+    expect(wrappedFiTr).toEqual({ ok: true, resultObj: { Finnish: 'Sulje', 'Türkçe': 'Kapat' } });
+  });
+
   it('returns HTTP 500 error (never 200) when Dify code node returns an error object without fallback JSON', () => {
     const parsed = parseDifyWorkflowOutputs(
       { data: { outputs: { result: JSON.stringify({ error: 'LLM quota exceeded' }) } } },
