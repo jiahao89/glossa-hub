@@ -1344,160 +1344,307 @@ router.post('/tables/:tableId/sync', authenticateToken, writeLimiter, async (req
         await tx.query(`DELETE FROM terms WHERE id IN (${placeholders}) AND version_id = $${deletedIds.length + 1} AND (is_locked IS NOT TRUE)`, [...deletedIds, tableId]);
       }
 
-      // 2. Insert (Added)
-      // sort_order 自增基数在循环外只查一次, 内存递增 (避免逐条 SELECT MAX 的重复查询)
-      const maxSortRow = await tx.queryOne(
-        'SELECT COALESCE(MAX(sort_order), 0) as max_sort FROM terms WHERE version_id = $1',
-        [tableId]
-      );
-      let nextSortOrder = parseInt(maxSortRow?.max_sort || 0, 10);
+      // 2. Insert (Added) - chunked multi-row UPSERT to avoid per-row network RTT timeouts on 2000+ rows
+      if (added.length > 0) {
+        // sort_order 自增基数在循环外只查一次, 内存递增 (避免逐条 SELECT MAX 的重复查询)
+        const maxSortRow = await tx.queryOne(
+          'SELECT COALESCE(MAX(sort_order), 0) as max_sort FROM terms WHERE version_id = $1',
+          [tableId]
+        );
+        let nextSortOrder = parseInt(maxSortRow?.max_sort || 0, 10);
 
-      for (const rec of added) {
-        let kwVal = (rec.fields['KW'] || rec.kw || '').trim();
-        if (!kwVal) {
-          kwVal = `__EMPTY_KW_${crypto.randomUUID()}__`;
-        }
-        const zhCnVal = (rec.fields['CN（中文）'] || rec.zh_cn || '').trim();
-        const contextVal = (rec.fields['所在页面'] || rec.context || '').trim();
-
-        const systemKeys = ['KW', 'CN（中文）', '所在页面', '字号类别'];
-        let translationsObj = rec.translations;
-        if (!translationsObj || typeof translationsObj !== 'object') {
-          translationsObj = {};
-          Object.keys(rec.fields || {}).forEach(k => {
-            if (!systemKeys.includes(k) && rec.fields[k] !== undefined) {
-              translationsObj[k] = rec.fields[k];
-            }
-          });
-        }
-
-        const fieldsStr = JSON.stringify(translationsObj);
-        const translationsMetaStr = JSON.stringify(rec.translationsMeta || {});
         const nowStr = new Date().toISOString();
-
         const lockedFalseVal = dbType === 'postgres' ? false : 0;
+        const systemKeys = ['KW', 'CN（中文）', '所在页面', '字号类别'];
+        const dedupedAddedMap = new Map();
 
-        // Auto-assign sort_order: use provided value, or take the next in-memory value
-        let sortOrder = rec.sortOrder;
-        if (sortOrder === undefined || sortOrder === null) {
-          sortOrder = nextSortOrder + 1;
-        }
-        // 显式传入的 sortOrder 可能高于当前基数, 同步抬升基数避免后续自增与其冲突
-        nextSortOrder = Math.max(nextSortOrder, sortOrder);
-
-        await tx.query(`
-          INSERT INTO terms (id, version_id, kw, context, zh_cn, translations, translations_meta, is_locked, status, sort_order, created_at, updated_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-          ON CONFLICT (version_id, kw) DO UPDATE SET
-            context = EXCLUDED.context,
-            zh_cn = EXCLUDED.zh_cn,
-            translations = EXCLUDED.translations,
-            translations_meta = EXCLUDED.translations_meta,
-            sort_order = EXCLUDED.sort_order,
-            updated_at = EXCLUDED.updated_at
-        `, [
-          rec.recordId,
-          tableId,
-          kwVal,
-          contextVal,
-          zhCnVal,
-          fieldsStr,
-          translationsMetaStr,
-          lockedFalseVal,
-          'DRAFT',
-          sortOrder,
-          nowStr,
-          nowStr
-        ]);
-        successCount++;
-      }
-
-      // 3. Update (Modified)
-      for (const rec of updated) {
-        const existing = await tx.queryOne('SELECT kw, zh_cn, context, translations, translations_meta FROM terms WHERE id = $1', [rec.recordId]);
-        
-        let kwVal = rec.fields && rec.fields['KW'] !== undefined 
-          ? rec.fields['KW'].trim() 
-          : (rec.kw !== undefined ? rec.kw.trim() : (existing ? existing.kw : ''));
-
-        if (!kwVal) {
-          if (existing && existing.kw && existing.kw.startsWith('__EMPTY_KW_')) {
-            kwVal = existing.kw;
-          } else {
+        for (const rec of added) {
+          let kwVal = (rec.fields?.['KW'] || rec.kw || '').trim();
+          if (!kwVal) {
             kwVal = `__EMPTY_KW_${crypto.randomUUID()}__`;
           }
-        }
+          const zhCnVal = (rec.fields?.['CN（中文）'] || rec.zh_cn || '').trim();
+          const contextVal = (rec.fields?.['所在页面'] || rec.context || '').trim();
 
-        const zhCnVal = rec.fields && rec.fields['CN（中文）'] !== undefined 
-          ? rec.fields['CN（中文）'].trim() 
-          : (existing ? existing.zh_cn : '');
+          let translationsObj = rec.translations;
+          if (!translationsObj || typeof translationsObj !== 'object') {
+            translationsObj = {};
+            Object.keys(rec.fields || {}).forEach(k => {
+              if (!systemKeys.includes(k) && rec.fields[k] !== undefined) {
+                translationsObj[k] = rec.fields[k];
+              }
+            });
+          }
 
-        const contextVal = rec.fields && rec.fields['所在页面'] !== undefined 
-          ? rec.fields['所在页面'].trim() 
-          : (existing ? existing.context || '' : '');
+          const fieldsStr = JSON.stringify(translationsObj);
+          const translationsMetaStr = JSON.stringify(rec.translationsMeta || {});
 
-        const systemKeys = ['KW', 'CN（中文）', '所在页面', '字号类别'];
-        let translationsObj = rec.translations;
-        if (!translationsObj || typeof translationsObj !== 'object') {
-          translationsObj = {};
-          Object.keys(rec.fields || {}).forEach(k => {
-            if (!systemKeys.includes(k) && rec.fields[k] !== undefined) {
-              translationsObj[k] = rec.fields[k];
-            }
+          // Auto-assign sort_order: use provided value, or take the next in-memory value
+          let sortOrder = rec.sortOrder;
+          if (sortOrder === undefined || sortOrder === null) {
+            sortOrder = nextSortOrder + 1;
+          }
+          // 显式传入的 sortOrder 可能高于当前基数, 同步抬升基数避免后续自增与其冲突
+          nextSortOrder = Math.max(nextSortOrder, sortOrder);
+
+          // Deduplicate by kwVal (last wins) so Postgres multi-row ON CONFLICT never touches the same target row twice
+          dedupedAddedMap.set(kwVal, {
+            recordId: rec.recordId,
+            kwVal,
+            contextVal,
+            zhCnVal,
+            fieldsStr,
+            translationsMetaStr,
+            sortOrder,
           });
         }
 
-        // Merge with existing translations in database so previous language translations are preserved
-        // Use parseJsonField so a corrupted JSON column is reported (logged) instead of silently swallowed.
-        let existingTrans = parseJsonField(existing && existing.translations);
-        const finalTranslationsObj = { ...existingTrans, ...translationsObj };
-        const fieldsStr = JSON.stringify(finalTranslationsObj);
+        const preparedAdded = Array.from(dedupedAddedMap.values());
+        const addChunkSize = dbType === 'postgres' ? 200 : 50;
 
-        let mergedMeta = rec.translationsMeta;
-        if (!mergedMeta && existing && existing.translations_meta) {
-          try {
-            mergedMeta = typeof existing.translations_meta === 'string' ? JSON.parse(existing.translations_meta) : existing.translations_meta;
-          } catch {
-            mergedMeta = {};
+        for (let i = 0; i < preparedAdded.length; i += addChunkSize) {
+          const chunk = preparedAdded.slice(i, i + addChunkSize);
+          const valueClauses = [];
+          const params = [];
+
+          chunk.forEach((item, idx) => {
+            const base = idx * 12;
+            valueClauses.push(
+              `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`
+            );
+            params.push(
+              item.recordId,
+              tableId,
+              item.kwVal,
+              item.contextVal,
+              item.zhCnVal,
+              item.fieldsStr,
+              item.translationsMetaStr,
+              lockedFalseVal,
+              'DRAFT',
+              item.sortOrder,
+              nowStr,
+              nowStr
+            );
+          });
+
+          await tx.query(`
+            INSERT INTO terms (id, version_id, kw, context, zh_cn, translations, translations_meta, is_locked, status, sort_order, created_at, updated_at)
+            VALUES ${valueClauses.join(',\n')}
+            ON CONFLICT (version_id, kw) DO UPDATE SET
+              context = EXCLUDED.context,
+              zh_cn = EXCLUDED.zh_cn,
+              translations = EXCLUDED.translations,
+              translations_meta = EXCLUDED.translations_meta,
+              sort_order = EXCLUDED.sort_order,
+              updated_at = EXCLUDED.updated_at
+          `, params);
+        }
+        successCount += preparedAdded.length;
+      }
+
+      // 3. Update (Modified) - batch prefetch existing terms and execute chunked updates in Postgres
+      if (updated.length > 0) {
+        const existingById = new Map();
+        const updatedIds = [...new Set(updated.map(rec => rec.recordId).filter(Boolean))];
+        const selectChunkSize = dbType === 'postgres' ? 500 : 200;
+
+        for (let i = 0; i < updatedIds.length; i += selectChunkSize) {
+          const chunkIds = updatedIds.slice(i, i + selectChunkSize);
+          const ph = chunkIds.map((_, idx) => `$${idx + 1}`).join(',');
+          const existingRows = await tx.query(
+            `SELECT id, kw, zh_cn, context, translations, translations_meta FROM terms WHERE id IN (${ph}) AND version_id = $${chunkIds.length + 1}`,
+            [...chunkIds, tableId]
+          );
+          for (const row of existingRows) {
+            existingById.set(row.id, row);
           }
         }
-        const translationsMetaStr = JSON.stringify(mergedMeta || {});
-        const nowStr = new Date().toISOString();
 
-        const hasSortOrder = rec.sortOrder !== undefined;
-        await tx.query(`
-          UPDATE terms
-          SET kw = $1, context = $2, zh_cn = $3, translations = $4, translations_meta = $5, updated_at = $6${hasSortOrder ? ', sort_order = $7' : ''}
-          WHERE id = $${hasSortOrder ? 8 : 7} AND version_id = $${hasSortOrder ? 9 : 8} AND (is_locked IS NOT TRUE)
-        `, hasSortOrder ? [
-          kwVal,
-          contextVal,
-          zhCnVal,
-          fieldsStr,
-          translationsMetaStr,
-          nowStr,
-          rec.sortOrder,
-          rec.recordId,
-          tableId
-        ] : [
-          kwVal,
-          contextVal,
-          zhCnVal,
-          fieldsStr,
-          translationsMetaStr,
-          nowStr,
-          rec.recordId,
-          tableId
-        ]);
-        successCount++;
+        const nowStr = new Date().toISOString();
+        const systemKeys = ['KW', 'CN（中文）', '所在页面', '字号类别'];
+        const dedupedUpdatedMap = new Map();
+
+        for (const rec of updated) {
+          const existing = existingById.get(rec.recordId);
+
+          let kwVal = rec.fields && rec.fields['KW'] !== undefined
+            ? rec.fields['KW'].trim()
+            : (rec.kw !== undefined ? rec.kw.trim() : (existing ? existing.kw : ''));
+
+          if (!kwVal) {
+            if (existing && existing.kw && existing.kw.startsWith('__EMPTY_KW_')) {
+              kwVal = existing.kw;
+            } else {
+              kwVal = `__EMPTY_KW_${crypto.randomUUID()}__`;
+            }
+          }
+
+          const zhCnVal = rec.fields && rec.fields['CN（中文）'] !== undefined
+            ? rec.fields['CN（中文）'].trim()
+            : (existing ? existing.zh_cn : '');
+
+          const contextVal = rec.fields && rec.fields['所在页面'] !== undefined
+            ? rec.fields['所在页面'].trim()
+            : (existing ? existing.context || '' : '');
+
+          let translationsObj = rec.translations;
+          if (!translationsObj || typeof translationsObj !== 'object') {
+            translationsObj = {};
+            Object.keys(rec.fields || {}).forEach(k => {
+              if (!systemKeys.includes(k) && rec.fields[k] !== undefined) {
+                translationsObj[k] = rec.fields[k];
+              }
+            });
+          }
+
+          // Merge with existing translations in database so previous language translations are preserved
+          // Use parseJsonField so a corrupted JSON column is reported (logged) instead of silently swallowed.
+          const existingTrans = parseJsonField(existing && existing.translations);
+          const finalTranslationsObj = { ...existingTrans, ...translationsObj };
+          const fieldsStr = JSON.stringify(finalTranslationsObj);
+
+          let mergedMeta = rec.translationsMeta;
+          if (!mergedMeta && existing && existing.translations_meta) {
+            try {
+              mergedMeta = typeof existing.translations_meta === 'string' ? JSON.parse(existing.translations_meta) : existing.translations_meta;
+            } catch {
+              mergedMeta = {};
+            }
+          }
+          const translationsMetaStr = JSON.stringify(mergedMeta || {});
+          const hasSortOrder = rec.sortOrder !== undefined && rec.sortOrder !== null;
+
+          dedupedUpdatedMap.set(rec.recordId, {
+            recordId: rec.recordId,
+            kwVal,
+            contextVal,
+            zhCnVal,
+            fieldsStr,
+            translationsMetaStr,
+            hasSortOrder,
+            sortOrder: hasSortOrder ? rec.sortOrder : null,
+          });
+        }
+
+        const preparedUpdates = Array.from(dedupedUpdatedMap.values());
+
+        if (dbType === 'postgres') {
+          const updateChunkSize = 200;
+          for (let i = 0; i < preparedUpdates.length; i += updateChunkSize) {
+            const chunk = preparedUpdates.slice(i, i + updateChunkSize);
+            const valueClauses = [];
+            const params = [];
+
+            chunk.forEach((item, idx) => {
+              const base = idx * 8;
+              valueClauses.push(
+                `($${base + 1}::text, $${base + 2}::text, $${base + 3}::text, $${base + 4}::text, $${base + 5}::jsonb, $${base + 6}::jsonb, $${base + 7}::timestamptz, $${base + 8}::integer)`
+              );
+              params.push(
+                item.recordId,
+                item.kwVal,
+                item.contextVal,
+                item.zhCnVal,
+                item.fieldsStr,
+                item.translationsMetaStr,
+                nowStr,
+                item.sortOrder
+              );
+            });
+
+            params.push(tableId);
+            const tableIdParamIdx = params.length;
+
+            await tx.query(`
+              UPDATE terms AS t
+              SET
+                kw = v.kw,
+                context = v.context,
+                zh_cn = v.zh_cn,
+                translations = v.translations,
+                translations_meta = v.translations_meta,
+                updated_at = v.updated_at,
+                sort_order = COALESCE(v.sort_order, t.sort_order)
+              FROM (VALUES
+                ${valueClauses.join(',\n')}
+              ) AS v(id, kw, context, zh_cn, translations, translations_meta, updated_at, sort_order)
+              WHERE t.id = v.id AND t.version_id = $${tableIdParamIdx} AND (t.is_locked IS NOT TRUE)
+            `, params);
+          }
+        } else {
+          for (const item of preparedUpdates) {
+            await tx.query(`
+              UPDATE terms
+              SET kw = $1, context = $2, zh_cn = $3, translations = $4, translations_meta = $5, updated_at = $6${item.hasSortOrder ? ', sort_order = $7' : ''}
+              WHERE id = $${item.hasSortOrder ? 8 : 7} AND version_id = $${item.hasSortOrder ? 9 : 8} AND (is_locked IS NOT TRUE)
+            `, item.hasSortOrder ? [
+              item.kwVal,
+              item.contextVal,
+              item.zhCnVal,
+              item.fieldsStr,
+              item.translationsMetaStr,
+              nowStr,
+              item.sortOrder,
+              item.recordId,
+              tableId
+            ] : [
+              item.kwVal,
+              item.contextVal,
+              item.zhCnVal,
+              item.fieldsStr,
+              item.translationsMetaStr,
+              nowStr,
+              item.recordId,
+              tableId
+            ]);
+          }
+        }
+        successCount += preparedUpdates.length;
       }
+
       // 4. Reorder (sort_order only updates for unchanged records)
-      for (const rec of reorder) {
-        if (rec.recordId && rec.sortOrder !== undefined) {
-          await tx.query(
-            'UPDATE terms SET sort_order = $1 WHERE id = $2 AND version_id = $3',
-            [rec.sortOrder, rec.recordId, tableId]
-          );
+      if (reorder.length > 0) {
+        const dedupedReorderMap = new Map();
+        for (const rec of reorder) {
+          if (rec.recordId && rec.sortOrder !== undefined && rec.sortOrder !== null) {
+            dedupedReorderMap.set(rec.recordId, rec.sortOrder);
+          }
+        }
+        const preparedReorder = Array.from(dedupedReorderMap.entries()).map(([recordId, sortOrder]) => ({ recordId, sortOrder }));
+
+        if (dbType === 'postgres') {
+          const reorderChunkSize = 500;
+          for (let i = 0; i < preparedReorder.length; i += reorderChunkSize) {
+            const chunk = preparedReorder.slice(i, i + reorderChunkSize);
+            const valueClauses = [];
+            const params = [];
+
+            chunk.forEach((item, idx) => {
+              const base = idx * 2;
+              valueClauses.push(`($${base + 1}::text, $${base + 2}::integer)`);
+              params.push(item.recordId, item.sortOrder);
+            });
+
+            params.push(tableId);
+            const tableIdParamIdx = params.length;
+
+            await tx.query(`
+              UPDATE terms AS t
+              SET sort_order = v.sort_order
+              FROM (VALUES
+                ${valueClauses.join(',\n')}
+              ) AS v(id, sort_order)
+              WHERE t.id = v.id AND t.version_id = $${tableIdParamIdx}
+            `, params);
+          }
+        } else {
+          for (const item of preparedReorder) {
+            await tx.query(
+              'UPDATE terms SET sort_order = $1 WHERE id = $2 AND version_id = $3',
+              [item.sortOrder, item.recordId, tableId]
+            );
+          }
         }
       }
 

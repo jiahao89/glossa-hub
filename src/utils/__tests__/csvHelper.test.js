@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCSV, arrayToCSV, fuzzyFindIndex } from '../csvHelper';
+import { parseCSV, parseCSVWithDiagnostics, arrayToCSV, fuzzyFindIndex } from '../csvHelper';
 
 // ============================================================
 // parseCSV 测试
@@ -71,6 +71,84 @@ describe('parseCSV', () => {
       ['c', 'd'],
       ['e', 'f'],
     ]);
+  });
+
+  it('无条数限制：完整解析 2,000 条词条记录', () => {
+    const lines = ['KW,CN（中文）,EN（英文）'];
+    for (let i = 1; i <= 2000; i++) {
+      lines.push(`KW_TERM_${i},中文词条_${i},English Term ${i}`);
+    }
+    const result = parseCSV(lines.join('\r\n'));
+    expect(result).toHaveLength(2001);
+    expect(result[1][0]).toBe('KW_TERM_1');
+    expect(result[2000][0]).toBe('KW_TERM_2000');
+  });
+
+  it('字段内未闭合/多余的句中引号不会吞并后续行', () => {
+    const csv = [
+      'KW,CN（中文）,EN（英文）,DA（丹麦）',
+      'KW_ONE,连接提示,draw a figure 8",Første',
+      'KW_TWO,下一步,Next step,Næste',
+      'KW_THREE,完成,Done,Færdig',
+    ].join('\n');
+
+    const { rows, diagnostics } = parseCSVWithDiagnostics(csv);
+    expect(rows).toHaveLength(4);
+    expect(rows[1][2]).toBe('draw a figure 8"');
+    expect(rows[2]).toEqual(['KW_TWO', '下一步', 'Next step', 'Næste']);
+    expect(rows[3]).toEqual(['KW_THREE', '完成', 'Done', 'Færdig']);
+    expect(diagnostics.unclosedQuote).toBe(false);
+    expect(diagnostics.strayQuotes).toHaveLength(1);
+    expect(diagnostics.strayQuotes[0].line).toBe(2);
+    expect(diagnostics.hasSevereIssues).toBe(false);
+    expect(diagnostics.hasWarnings).toBe(true);
+  });
+});
+
+// ============================================================
+// parseCSVWithDiagnostics 异常诊断测试
+// ============================================================
+describe('parseCSVWithDiagnostics', () => {
+  it('正常的多行带引号单元格不会触发异常告警', () => {
+    const csv = 'KW,CN（中文）,EN（英文）,DE（德）\nKW_TIP,"第一行\n第二行","Line 1\nLine 2","Zeile 1\nZeile 2"';
+    const { rows, diagnostics } = parseCSVWithDiagnostics(csv);
+    expect(rows).toHaveLength(2);
+    expect(diagnostics.hasSevereIssues).toBe(false);
+    expect(diagnostics.hasWarnings).toBe(false);
+    expect(diagnostics.suspiciousMultilineRows).toHaveLength(0);
+  });
+
+  it('检测到文件末尾未闭合双引号时标记 unclosedQuote 与 hasSevereIssues', () => {
+    const csv = [
+      'KW,CN（中文）,EN（英文）',
+      'KW_1,正常,Normal',
+      'KW_BROKEN,提示,"Unclosed quote text',
+      'KW_2,后续词条1,Next 1',
+      'KW_3,后续词条2,Next 2',
+    ].join('\n');
+
+    const { rows, diagnostics } = parseCSVWithDiagnostics(csv);
+    expect(rows).toHaveLength(3);
+    expect(diagnostics.unclosedQuote).toBe(true);
+    expect(diagnostics.hasSevereIssues).toBe(true);
+    expect(diagnostics.suspiciousMultilineRows.length).toBeGreaterThan(0);
+    expect(diagnostics.suspiciousMultilineRows[0].startLine).toBe(3);
+  });
+
+  it('检测到成对错误引号吞并了多行 CSV 记录时给出跨行合并诊断', () => {
+    const csv = [
+      '页面,KW,CN（中文）,EN（英文）,DE（德）,FR（法）',
+      '设置,KW_START,提示,"开头未闭合, 逗号',
+      '导航,KW_SWALLOWED,被吞并1,Swallowed 1,Verschluckt 1,Avalé 1',
+      '导航,KW_SWALLOWED_2,被吞并2,Swallowed 2,"恢复引号",Avalé 2',
+      '首页,KW_AFTER,正常行,Normal,Normal,Normal',
+    ].join('\n');
+
+    const { rows, diagnostics } = parseCSVWithDiagnostics(csv);
+    expect(rows.length).toBeLessThan(5);
+    expect(diagnostics.hasSevereIssues).toBe(true);
+    expect(diagnostics.suspiciousMultilineRows.length).toBeGreaterThan(0);
+    expect(diagnostics.suspiciousMultilineRows[0].startLine).toBe(2);
   });
 });
 

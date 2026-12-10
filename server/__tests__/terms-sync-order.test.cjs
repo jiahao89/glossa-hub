@@ -142,4 +142,58 @@ describe('Terms Sync Order & CSV Import Ordering (/api/tables/:tableId/sync)', (
     expect(records[3].id).toBe(existingTerm3Id);
     expect(records[3].sort_order).toBe(4);
   });
+
+  it('should batch insert 600+ added terms, deduplicate same KW in batch, and preserve sort_order', async () => {
+    const bulkVersionId = 'ver-bulk-' + Date.now();
+    const nowExpr = getDbType() === 'postgres' ? 'NOW()' : "datetime('now')";
+    await db.run(
+      `INSERT INTO versions (id, project_id, version_name, created_at) VALUES ($1, 'proj-default', $2, ${nowExpr})`,
+      [bulkVersionId, '批量测试表_' + Date.now()]
+    );
+
+    const totalRows = 600;
+    const added = [];
+    for (let i = 1; i <= totalRows; i++) {
+      added.push({
+        recordId: `bulk-rec-${i}-${Date.now()}`,
+        fields: {
+          KW: `KW_BULK_${i}`,
+          'CN（中文）': `中文_${i}`,
+          'EN（英文）': `English ${i}`,
+        },
+        sortOrder: i,
+      });
+    }
+    // Include a duplicate KW in the same batch to verify safe deduplication
+    added.push({
+      recordId: `bulk-rec-dup-${Date.now()}`,
+      fields: {
+        KW: 'KW_BULK_1',
+        'CN（中文）': '中文_1_覆盖',
+        'EN（英文）': 'English 1 Updated',
+      },
+      sortOrder: 601,
+    });
+
+    const syncRes = await request(app)
+      .post(`/api/tables/${bulkVersionId}/sync`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ added });
+
+    expect(syncRes.status).toBe(200);
+    expect(syncRes.body.updatedRecords).toBe(totalRows);
+
+    const listRes = await request(app)
+      .get(`/api/tables/${bulkVersionId}/records?page=1&pageSize=1000`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.total).toBe(totalRows);
+    expect(listRes.body.records).toHaveLength(totalRows);
+
+    const overridden = listRes.body.records.find(r => (r.fields?.['KW'] || r.kw) === 'KW_BULK_1');
+    expect(overridden).toBeDefined();
+    expect(overridden.fields?.['CN（中文）'] || overridden.zh_cn).toBe('中文_1_覆盖');
+    expect(overridden.sort_order).toBe(601);
+  });
 });

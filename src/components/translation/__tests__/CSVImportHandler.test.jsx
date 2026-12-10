@@ -137,4 +137,100 @@ describe('CSVImportHandler - 词条按照 CSV 文件的顺序导入', () => {
 
     expect(mockOnImportComplete).toHaveBeenCalled();
   });
+
+  it('支持完整导入 2,000 条词条，无条数截断', async () => {
+    let syncPayload = null;
+    mockFetch.mockImplementation((url, opts) => {
+      if (String(url).includes('/records')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ records: [], total: 0 })
+        });
+      }
+      if (String(url).includes('/sync') && opts?.method === 'POST') {
+        syncPayload = JSON.parse(opts.body);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ message: '同步成功', updatedRecords: syncPayload.added.length })
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <CSVImportHandler
+          selectedTableId="tbl-2000"
+          currentRecords={[]}
+          targetLanguages={['EN（英文）']}
+          onImportComplete={mockOnImportComplete}
+        />
+      </ToastProvider>
+    );
+
+    const lines = ['KW,CN（中文）,EN（英文）'];
+    for (let i = 1; i <= 2000; i++) {
+      lines.push(`KW_${i},中文_${i},English_${i}`);
+    }
+    const file = new File([lines.join('\n')], 'bulk-2000.csv', { type: 'text/csv' });
+    const fileInput = container.querySelector('input[type="file"]');
+
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('确认导入 (新增 2000, 修改 0)')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/确认导入/));
+
+    await waitFor(() => {
+      expect(syncPayload).not.toBeNull();
+    });
+    expect(syncPayload.added).toHaveLength(2000);
+    expect(syncPayload.added[1999].sortOrder).toBe(2000);
+    expect(mockOnImportComplete).toHaveBeenCalled();
+  });
+
+  it('当 CSV 存在未闭合引号导致疑似跨行吞并时，预览弹窗显示诊断告警', async () => {
+    mockFetch.mockImplementation((url) => {
+      if (String(url).includes('/records')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ records: [], total: 0 })
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <CSVImportHandler
+          selectedTableId="tbl-broken"
+          currentRecords={[]}
+          targetLanguages={['EN（英文）', 'DA（丹麦）']}
+          onImportComplete={mockOnImportComplete}
+        />
+      </ToastProvider>
+    );
+
+    const brokenCsv = [
+      'KW,CN（中文）,EN（英文）,DA（丹麦）',
+      'KW_OK,第一条,First,Første',
+      'KW_BROKEN,第二条,Second,"Unclosed quote',
+      'KW_SWALLOWED,第三条,Third,Tredje',
+    ].join('\n');
+
+    const file = new File([brokenCsv], 'broken.csv', { type: 'text/csv' });
+    const fileInput = container.querySelector('input[type="file"]');
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('csv-import-diagnostics')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/检测到 CSV 格式异常/)).toBeInTheDocument();
+    expect(screen.getByText(/存在未闭合的双引号/)).toBeInTheDocument();
+  });
 });
