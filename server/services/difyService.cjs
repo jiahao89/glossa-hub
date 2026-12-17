@@ -166,26 +166,130 @@ const FIRMWARE_UI_DICT = {
   '异常': 'ABNORMAL'
 };
 
+const MAX_KW_BODY_LENGTH = 36;
+const MAX_KW_TOTAL_LENGTH = 50;
+const MAX_KW_WORDS = 3;
+
+const KW_STOP_WORDS = new Set([
+  'A', 'AN', 'THE',
+  'IS', 'ARE', 'WAS', 'WERE', 'BE', 'BEEN', 'BEING',
+  'OF', 'IN', 'ON', 'AT', 'TO', 'FOR', 'WITH', 'BY', 'FROM', 'AS', 'INTO', 'ONTO',
+  'AND', 'OR', 'BUT', 'IF', 'THEN',
+  'THAT', 'THIS', 'THESE', 'THOSE', 'IT', 'ITS', 'YOUR', 'YOU', 'OUR', 'WE', 'MY', 'ME',
+  'PLEASE', 'KINDLY', 'WILL', 'WOULD', 'CAN', 'COULD', 'SHOULD', 'MAY', 'MUST',
+  'DO', 'DOES', 'DID', 'HAVE', 'HAS', 'HAD'
+]);
+
 /**
  * 格式化 KW 规范大写标识
- * 示例: "Retry" -> "KW_RETRY", "Please confirm on phone" -> "KW_PLEASE_CONFIRM_ON_PHONE"
+ * 规则：
+ * - 已经是 KW_ 开头的标识仅做字符清洗与长度保护，不删词
+ * - 1~3 个英文单词完整保留（如 "Retry" -> "KW_RETRY"）
+ * - 超过 3 个英文单词时去除常见虚词/礼貌词后取前 3 个核心词
+ *   （如 "Please remove the power meter before connecting again" -> "KW_REMOVE_POWER_METER"）
+ * - 避免在单词中间硬截断；主体长度不超过 MAX_KW_BODY_LENGTH (36)
  */
 function formatKw(str) {
   if (!str || typeof str !== 'string') return '';
-  let clean = str
-    .replace(/[^\w\s-]/g, ' ')
-    .trim()
-    .replace(/[\s-_]+/g, '_')
-    .toUpperCase();
+  const trimmed = str.trim();
+  if (!trimmed) return '';
 
-  if (!clean) return '';
-  if (clean.length > 50) {
-    clean = clean.slice(0, 50).replace(/_$/, '');
+  // 已显式带有 KW_ 前缀时，保留既有结构仅做规范化清洗与长度保护
+  if (/^KW_/i.test(trimmed)) {
+    let cleanPrefixed = trimmed
+      .replace(/[^\w\s-]/g, ' ')
+      .trim()
+      .replace(/[\s-]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toUpperCase();
+    if (!cleanPrefixed || cleanPrefixed === 'KW') return '';
+    if (!cleanPrefixed.startsWith('KW_')) {
+      cleanPrefixed = 'KW_' + cleanPrefixed;
+    }
+    if (cleanPrefixed.length > MAX_KW_TOTAL_LENGTH) {
+      cleanPrefixed = cleanPrefixed.slice(0, MAX_KW_TOTAL_LENGTH).replace(/_+$/, '');
+    }
+    return cleanPrefixed;
   }
-  if (!clean.startsWith('KW_')) {
-    clean = 'KW_' + clean;
+
+  // 移除常见占位符（如 {0}, {name}, %s, %d）与撇号（Don't -> Dont）
+  const normalized = trimmed
+    .replace(/\{[^}]*\}/g, ' ')
+    .replace(/%[-+0 #]*\d*(?:\.\d+)?[sdifuxXo]/g, ' ')
+    .replace(/['’]/g, '')
+    .replace(/[^\w\s-]/g, ' ')
+    .trim();
+
+  const rawWords = normalized
+    .split(/[\s_-]+/)
+    .map(w => w.toUpperCase())
+    .filter(Boolean);
+
+  if (rawWords.length === 0) return '';
+
+  let selectedWords = rawWords;
+  if (rawWords.length > MAX_KW_WORDS) {
+    const meaningful = rawWords.filter(w => !KW_STOP_WORDS.has(w));
+    const sourceWords = meaningful.length > 0 ? meaningful : rawWords;
+    selectedWords = sourceWords.slice(0, MAX_KW_WORDS);
   }
-  return clean;
+
+  // 按完整单词拼接，不超过 MAX_KW_BODY_LENGTH（避免硬切断单词）
+  let body = '';
+  for (const word of selectedWords) {
+    const candidate = body ? `${body}_${word}` : word;
+    if (candidate.length <= MAX_KW_BODY_LENGTH) {
+      body = candidate;
+    } else if (!body) {
+      body = word.slice(0, MAX_KW_BODY_LENGTH).replace(/_+$/, '');
+      break;
+    } else {
+      break;
+    }
+  }
+
+  if (!body) return '';
+  return 'KW_' + body;
+}
+
+/**
+ * 为生成的 KW 自动检查重复并追加递增序号 (_2, _3, ...)
+ * @param {string} baseKw 基础 KW
+ * @param {(candidateUpper: string) => boolean} isTaken 判断候选 KW 是否已被占用
+ * @returns {{ kw: string, baseKw: string, deduplicated: boolean }}
+ */
+function resolveUniqueKw(baseKw, isTaken) {
+  if (!baseKw || typeof baseKw !== 'string') {
+    return { kw: '', baseKw: '', deduplicated: false };
+  }
+  const normalized = baseKw.trim().toUpperCase();
+  if (!normalized) {
+    return { kw: '', baseKw: '', deduplicated: false };
+  }
+  if (typeof isTaken !== 'function' || !isTaken(normalized)) {
+    return { kw: normalized, baseKw: normalized, deduplicated: false };
+  }
+
+  for (let suffix = 2; suffix < 10000; suffix++) {
+    const suffixStr = `_${suffix}`;
+    const maxBaseLen = MAX_KW_TOTAL_LENGTH - suffixStr.length;
+    const trimmedBase = normalized.length > maxBaseLen
+      ? normalized.slice(0, maxBaseLen).replace(/_+$/, '')
+      : normalized;
+    const candidate = `${trimmedBase}${suffixStr}`;
+    if (!isTaken(candidate)) {
+      return { kw: candidate, baseKw: normalized, deduplicated: true };
+    }
+  }
+
+  const fallbackSuffix = `_${Date.now().toString(36).toUpperCase()}`;
+  const maxBaseLen = MAX_KW_TOTAL_LENGTH - fallbackSuffix.length;
+  return {
+    kw: `${normalized.slice(0, maxBaseLen).replace(/_+$/, '')}${fallbackSuffix}`,
+    baseKw: normalized,
+    deduplicated: true
+  };
 }
 
 async function getEffectiveDifyConfig(projectId) {
@@ -398,7 +502,10 @@ async function generateKwHelper(projectId, text, enText = '', context = '') {
   }
 
   if (pinyinFallback) {
-    return 'KW_' + pinyinFallback;
+    const cleanPinyin = pinyinFallback.length > MAX_KW_BODY_LENGTH
+      ? pinyinFallback.slice(0, MAX_KW_BODY_LENGTH).replace(/_+$/, '')
+      : pinyinFallback;
+    return 'KW_' + cleanPinyin;
   }
 
   // 最后的语义保底
@@ -409,6 +516,7 @@ module.exports = {
   DEFAULT_DIFY_CONFIG,
   FIRMWARE_UI_DICT,
   formatKw,
+  resolveUniqueKw,
   getEffectiveDifyConfig,
   generateKwHelper,
   getBuiltinKeys

@@ -88,6 +88,16 @@ export default function BatchGenerateKwModal({
       // Chunk requests in batches of 10 for responsive UI
       const BATCH_SIZE = 10;
       const updatedMap = {};
+      const targetIdSet = new Set(listToProcess.map(it => it.id));
+      const batchReserved = new Set();
+
+      // 预留本批次未参与重新生成的既有 KW，防止跨分片查重漏检
+      items.forEach(it => {
+        if (!targetIdSet.has(it.id)) {
+          const existingKw = (it.kw || it.originalKw || '').trim().toUpperCase();
+          if (existingKw) batchReserved.add(existingKw);
+        }
+      });
 
       for (let i = 0; i < listToProcess.length; i += BATCH_SIZE) {
         const chunk = listToProcess.slice(i, i + BATCH_SIZE);
@@ -101,7 +111,12 @@ export default function BatchGenerateKwModal({
         const res = await apiFetch(`/api/projects/${projectId}/batch-generate-kw`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: payload })
+          body: JSON.stringify({
+            items: payload,
+            versionId: selectedTableId || undefined,
+            reservedKws: Array.from(batchReserved),
+            overwrite: mode === 'all'
+          })
         });
 
         if (res.ok) {
@@ -109,7 +124,12 @@ export default function BatchGenerateKwModal({
           if (Array.isArray(data.results)) {
             data.results.forEach(r => {
               if (r.id && r.kw) {
-                updatedMap[r.id] = r.kw;
+                updatedMap[r.id] = {
+                  kw: r.kw,
+                  baseKw: r.baseKw || r.kw,
+                  deduplicated: !!r.deduplicated
+                };
+                batchReserved.add(String(r.kw).trim().toUpperCase());
               }
             });
           }
@@ -120,17 +140,23 @@ export default function BatchGenerateKwModal({
 
       setItems(prev => prev.map(item => {
         if (updatedMap[item.id]) {
+          const next = updatedMap[item.id];
           return {
             ...item,
-            kw: updatedMap[item.id],
-            generatedKw: updatedMap[item.id],
+            kw: next.kw,
+            generatedKw: next.kw,
+            baseKw: next.baseKw,
+            deduplicated: next.deduplicated,
             status: 'generated'
           };
         }
         return item;
       }));
 
-      toast.success(`成功生成 ${Object.keys(updatedMap).length} 个 KW 标识！`);
+      const dedupCount = Object.values(updatedMap).filter(v => v.deduplicated).length;
+      toast.success(
+        `成功生成 ${Object.keys(updatedMap).length} 个 KW 标识！${dedupCount > 0 ? `（其中 ${dedupCount} 个重复已自动避重）` : ''}`
+      );
     } catch (err) {
       console.error('批量生成 KW 失败:', err);
       toast.error('批量生成失败: ' + err.message);
@@ -143,6 +169,12 @@ export default function BatchGenerateKwModal({
     const toUpdate = items.filter(item => item.generatedKw && item.generatedKw.trim());
     if (toUpdate.length === 0) {
       toast.info('暂无新生成的 KW 需保存');
+      return;
+    }
+
+    const duplicateItems = toUpdate.filter(i => isDuplicateKw(i.kw));
+    if (duplicateItems.length > 0) {
+      toast.error(`存在重复 KW（如 ${duplicateItems[0].kw}），请先修改后再保存`);
       return;
     }
 
@@ -176,6 +208,17 @@ export default function BatchGenerateKwModal({
   };
 
   const hasGeneratedItems = items.some(i => i.generatedKw && i.generatedKw.trim());
+
+  // 实时检测预览列表中的手动/自动重复 KW（大小写不敏感）
+  const kwCountMap = new Map();
+  items.forEach(it => {
+    const k = (it.kw || '').trim().toUpperCase();
+    if (k) kwCountMap.set(k, (kwCountMap.get(k) || 0) + 1);
+  });
+  const isDuplicateKw = (kw) => {
+    const k = (kw || '').trim().toUpperCase();
+    return !!k && (kwCountMap.get(k) || 0) > 1;
+  };
 
   return (
     <GlossaModal
@@ -306,25 +349,41 @@ export default function BatchGenerateKwModal({
                     <td style={{ padding: '8px 12px', fontWeight: 500 }}>{item.cn || '-'}</td>
                     <td style={{ padding: '8px 12px', color: 'var(--text-secondary)' }}>{item.en || '-'}</td>
                     <td style={{ padding: '6px 12px' }}>
-                      <input
-                        type="text"
-                        className="input-field"
-                        style={{
-                          width: '100%',
-                          padding: '4px 8px',
-                          fontSize: '0.82rem',
-                          fontFamily: 'monospace',
-                          fontWeight: 600,
-                          borderColor: item.generatedKw ? 'var(--accent)' : 'var(--border-color)',
-                          color: item.generatedKw ? 'var(--accent)' : 'var(--text-primary)'
-                        }}
-                        placeholder="点击'开始生成'自动填充"
-                        value={item.kw || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setItems(prev => prev.map(it => it.id === item.id ? { ...it, kw: val, generatedKw: val } : it));
-                        }}
-                      />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <input
+                          type="text"
+                          className="input-field"
+                          style={{
+                            width: '100%',
+                            padding: '4px 8px',
+                            fontSize: '0.82rem',
+                            fontFamily: 'monospace',
+                            fontWeight: 600,
+                            borderColor: isDuplicateKw(item.kw)
+                              ? 'var(--red)'
+                              : (item.generatedKw ? 'var(--accent)' : 'var(--border-color)'),
+                            color: isDuplicateKw(item.kw)
+                              ? 'var(--red)'
+                              : (item.generatedKw ? 'var(--accent)' : 'var(--text-primary)')
+                          }}
+                          placeholder="点击'开始生成'自动填充"
+                          value={item.kw || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setItems(prev => prev.map(it => it.id === item.id ? { ...it, kw: val, generatedKw: val, deduplicated: false } : it));
+                          }}
+                        />
+                        {isDuplicateKw(item.kw) ? (
+                          <span style={{ fontSize: '0.7rem', color: 'var(--red)', whiteSpace: 'nowrap', fontWeight: 600 }}>重复</span>
+                        ) : item.deduplicated ? (
+                          <span
+                            title={item.baseKw ? `原 ${item.baseKw} 已存在，已自动避重` : '已自动避重'}
+                            style={{ fontSize: '0.7rem', color: '#b45309', background: 'rgba(245, 158, 11, 0.14)', padding: '2px 5px', borderRadius: '4px', whiteSpace: 'nowrap' }}
+                          >
+                            已避重
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))

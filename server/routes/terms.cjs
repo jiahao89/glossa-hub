@@ -8,7 +8,7 @@ const { backupToRecycleBin } = require('../services/recycleBin.cjs');
 const { parseJsonField } = require('../utils/jsonFields.cjs');
 const { TARGET_LANGUAGES, LEGACY_TO_NEW_LANG_MAP } = require('../config/constants.cjs');
 const { createAuditLog } = require('../services/auditLogger.cjs');
-const { generateKwHelper } = require('../services/difyService.cjs');
+const { generateKwHelper, resolveUniqueKw } = require('../services/difyService.cjs');
 const ExcelJS = require('exceljs');
 
 // 批量 termIds 全集归属校验 (弥补只抽查 termIds[0] 的越权漏洞)。
@@ -1101,27 +1101,29 @@ router.post('/tables/:tableId/batch-generate-kw', authenticateToken, async (req,
     let updatedCount = 0;
     let skippedCount = 0;
     let conflictCount = 0;
+    let deduplicatedCount = 0;
     const modifiedTerms = [];
 
     await db.transaction(async (tx) => {
-      // 预取本版本已占用的 KW，用于批次内去重 + 冲突预检，
+      // 预取本版本已占用的 KW，用于批次内去重 + 自动避重，
       // 避免触发 UNIQUE(version_id, kw) 唯一约束导致整个事务回滚（整批 500）
       const occupiedRows = await tx.query('SELECT id, kw FROM terms WHERE version_id = $1', [tableId]);
       const kwHolder = new Map();
       for (const r of occupiedRows) {
-        const k = (r.kw || '').trim();
+        const k = (r.kw || '').trim().toUpperCase();
         if (k && !k.startsWith('__EMPTY_KW_')) kwHolder.set(k, r.id);
       }
       const batchUsed = new Set();
 
-      // 尝试为本行占用一个 KW；批次内重复或已被其他词条占用时返回 false
+      // 尝试为本行占用一个 KW（大小写不敏感）；批次内重复或已被其他词条占用时返回 false
       const tryReserveKw = (kw, termId) => {
         if (!kw) return false;
-        if (batchUsed.has(kw)) return false;
-        const holder = kwHolder.get(kw);
+        const upper = kw.toUpperCase();
+        if (batchUsed.has(upper)) return false;
+        const holder = kwHolder.get(upper);
         if (holder && holder !== termId) return false;
-        batchUsed.add(kw);
-        kwHolder.set(kw, termId);
+        batchUsed.add(upper);
+        kwHolder.set(upper, termId);
         return true;
       };
 
@@ -1185,29 +1187,40 @@ router.post('/tables/:tableId/batch-generate-kw', authenticateToken, async (req,
 
           const generatedKw = await generateKwHelper(projectId, term.zh_cn, enText, term.context);
           if (generatedKw) {
-            if (!tryReserveKw(generatedKw, term.id)) {
-              conflictCount++;
+            const isTaken = (cand) => {
+              const upper = cand.toUpperCase();
+              if (batchUsed.has(upper)) return true;
+              const holder = kwHolder.get(upper);
+              return !!(holder && holder !== term.id);
+            };
+            const { kw: finalKw, deduplicated } = resolveUniqueKw(generatedKw, isTaken);
+            if (!finalKw) {
               skippedCount++;
               continue;
             }
+            if (deduplicated) deduplicatedCount++;
+
             // 覆盖写时释放本行旧 KW 占用，避免其干扰同批次后续条目的冲突判定
-            const oldKw = (term.kw || '').trim();
-            if (oldKw && !oldKw.startsWith('__EMPTY_KW_') && oldKw !== generatedKw && kwHolder.get(oldKw) === term.id) {
-              kwHolder.delete(oldKw);
+            const oldKwUpper = (term.kw || '').trim().toUpperCase();
+            if (oldKwUpper && !oldKwUpper.startsWith('__EMPTY_KW_') && oldKwUpper !== finalKw && kwHolder.get(oldKwUpper) === term.id) {
+              kwHolder.delete(oldKwUpper);
             }
+            batchUsed.add(finalKw);
+            kwHolder.set(finalKw, term.id);
+
             if (dbType === 'postgres') {
               await tx.run(
                 'UPDATE terms SET kw = $1, updated_at = NOW() WHERE id = $2',
-                [generatedKw, term.id]
+                [finalKw, term.id]
               );
             } else {
               await tx.run(
                 "UPDATE terms SET kw = $1, updated_at = datetime('now') WHERE id = $2",
-                [generatedKw, term.id]
+                [finalKw, term.id]
               );
             }
             updatedCount++;
-            modifiedTerms.push({ id: term.id, kw: generatedKw, zh_cn: term.zh_cn });
+            modifiedTerms.push({ id: term.id, kw: finalKw, zh_cn: term.zh_cn, deduplicated });
           } else {
             skippedCount++;
           }
@@ -1234,11 +1247,16 @@ router.post('/tables/:tableId/batch-generate-kw', authenticateToken, async (req,
       }
     });
 
+    const extras = [];
+    if (deduplicatedCount > 0) extras.push(`${deduplicatedCount} 条重复已自动追加序号`);
+    if (conflictCount > 0) extras.push(`${conflictCount} 条因 KW 重复已跳过`);
+
     res.json({
-      message: `成功为 ${updatedCount} 条词条生成并更新 KW 键名！${conflictCount > 0 ? `（${conflictCount} 条因 KW 重复已跳过）` : ''}`,
+      message: `成功为 ${updatedCount} 条词条生成并更新 KW 键名！${extras.length > 0 ? `（${extras.join('，')}）` : ''}`,
       updatedCount,
       skippedCount,
       conflictCount,
+      deduplicatedCount,
       modifiedTerms
     });
   } catch (err) {

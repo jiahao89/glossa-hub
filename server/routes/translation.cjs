@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, getDbType } = require('../config/db.cjs');
 const { authenticateToken, requireProjectMember, requireRole } = require('../middleware/auth.cjs');
 const { aiTranslateLimiter } = require('../middleware/rateLimiters.cjs');
-const { getEffectiveDifyConfig, generateKwHelper, getBuiltinKeys } = require('../services/difyService.cjs');
+const { getEffectiveDifyConfig, generateKwHelper, resolveUniqueKw, getBuiltinKeys } = require('../services/difyService.cjs');
 const { parseJsonField } = require('../utils/jsonFields.cjs');
 const { getCachedGlossaryTerms } = require('../services/glossaryCache.cjs');
 const {
@@ -602,45 +602,101 @@ router.post('/projects/:projectId/ai-translate', authenticateToken, requireProje
   }
 });
 
-// POST /api/projects/:projectId/generate-kw - 根据中文源词与参考英文生成 KW 标识
+// POST /api/projects/:projectId/generate-kw - 根据中文源词与参考英文生成 KW 标识（支持表内自动查重避重）
 router.post('/projects/:projectId/generate-kw', authenticateToken, requireProjectMember, async (req, res) => {
   const { projectId } = req.params;
-  const { text, enText, context } = req.body;
+  const { text, enText, context, versionId, tableId, excludeTermId } = req.body;
 
   if ((!text || !text.trim()) && (!enText || !enText.trim())) {
     return res.status(400).json({ error: '中文源词 (text) 或参考英文 (enText) 不能为空' });
   }
 
   try {
-    const generated = await generateKwHelper(projectId, text, enText, context);
-    res.json({ kw: generated });
+    const baseKw = await generateKwHelper(projectId, text, enText, context);
+    const targetVersionId = (versionId || tableId || '').trim();
+
+    if (baseKw && targetVersionId) {
+      const existingRows = await db.query(
+        'SELECT id, kw FROM terms WHERE version_id = $1',
+        [targetVersionId]
+      );
+      const existingKwSet = new Set();
+      for (const row of existingRows || []) {
+        if (excludeTermId && row.id === excludeTermId) continue;
+        const k = (row.kw || '').trim().toUpperCase();
+        if (k && !k.startsWith('__EMPTY_KW_')) {
+          existingKwSet.add(k);
+        }
+      }
+      const { kw, deduplicated } = resolveUniqueKw(baseKw, (cand) => existingKwSet.has(cand));
+      return res.json({ kw, baseKw, deduplicated });
+    }
+
+    res.json({ kw: baseKw, baseKw, deduplicated: false });
   } catch (err) {
     console.error('生成 KW 失败:', err);
     res.status(500).json({ error: '生成 KW 失败，请重试。' });
   }
 });
 
-// POST /api/projects/:projectId/batch-generate-kw - 批量预览生成 KW
+// POST /api/projects/:projectId/batch-generate-kw - 批量预览生成 KW（支持表内与批内自动查重避重）
 router.post('/projects/:projectId/batch-generate-kw', authenticateToken, requireProjectMember, async (req, res) => {
   const { projectId } = req.params;
-  const { items = [] } = req.body;
+  const { items = [], versionId, tableId, reservedKws = [] } = req.body;
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: '待生成词条列表 (items) 不能为空' });
   }
 
   try {
+    const targetVersionId = (versionId || tableId || '').trim();
+    const kwOwnerMap = new Map();
+    if (targetVersionId) {
+      const existingRows = await db.query(
+        'SELECT id, kw FROM terms WHERE version_id = $1',
+        [targetVersionId]
+      );
+      for (const row of existingRows || []) {
+        const k = (row.kw || '').trim().toUpperCase();
+        if (k && !k.startsWith('__EMPTY_KW_')) {
+          kwOwnerMap.set(k, row.id);
+        }
+      }
+    }
+
+    const batchUsed = new Set();
+    if (Array.isArray(reservedKws)) {
+      for (const rk of reservedKws) {
+        const k = String(rk || '').trim().toUpperCase();
+        if (k && !k.startsWith('__EMPTY_KW_')) {
+          batchUsed.add(k);
+        }
+      }
+    }
+
     const results = [];
     for (const item of items) {
+      const itemId = item.id || item.recordId;
       const text = item.text || item.zh_cn || '';
       const enText = item.enText || item.en || '';
       const context = item.context || '';
-      const kw = await generateKwHelper(projectId, text, enText, context);
+      const rawKw = await generateKwHelper(projectId, text, enText, context);
+      const isTaken = (cand) => {
+        if (batchUsed.has(cand)) return true;
+        const owner = kwOwnerMap.get(cand);
+        return !!(owner && owner !== itemId);
+      };
+      const { kw, baseKw, deduplicated } = resolveUniqueKw(rawKw, isTaken);
+      if (kw) {
+        batchUsed.add(kw);
+      }
       results.push({
-        id: item.id || item.recordId,
+        id: itemId,
         text,
         enText,
-        kw
+        kw,
+        baseKw,
+        deduplicated
       });
     }
     res.json({ results });
