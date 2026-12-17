@@ -177,7 +177,7 @@ export default function UsersTab({ _projectRole }) {
   }
 
   return (
-    <div className="users-container" style={{ padding: '1.5rem', overflowY: 'auto', height: '100%', display: 'flex', flexDirection: 'column' }}>
+    <div className="users-container" style={{ padding: '1.5rem', overflow: 'hidden', height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       
       {/* Header */}
       <div className="tab-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexShrink: 0 }}>
@@ -202,10 +202,10 @@ export default function UsersTab({ _projectRole }) {
       </div>
 
       {/* Main Table */}
-      <div className="table-wrapper" style={{ border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', background: 'var(--bg-secondary)', overflow: 'hidden', flex: 1, display: 'flex', flexDirection: 'column' }}>
+      <div className="table-wrapper" style={{ border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', background: 'var(--bg-secondary)', overflowY: 'auto', overflowX: 'auto', flex: 1, minHeight: 0 }}>
         <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
           <thead>
-            <tr style={{ background: 'var(--bg-tertiary)', borderBottom: '1px solid var(--border-color)', height: '40px' }}>
+            <tr style={{ background: 'var(--bg-tertiary)', borderBottom: '1px solid var(--border-color)', height: '40px', position: 'sticky', top: 0, zIndex: 10 }}>
               <th style={{ padding: '0.75rem 1rem', width: '22%' }}>登录用户名 (Username)</th>
               <th style={{ padding: '0.75rem 1rem', width: '22%' }}>真实姓名 (Name)</th>
               <th style={{ padding: '0.75rem 1rem', width: '18%' }}>系统角色</th>
