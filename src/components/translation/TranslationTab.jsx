@@ -1298,6 +1298,7 @@ export default function TranslationTab({
         open={!!editModalRecord}
         record={editModalRecord}
         projectId="proj-default"
+        selectedTableId={selectedTableId}
         targetLanguages={TARGET_LANGUAGES}
         fieldMap={fieldMap}
         getRecordValue={getRecordValue}

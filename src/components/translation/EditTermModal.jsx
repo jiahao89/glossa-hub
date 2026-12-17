@@ -39,6 +39,7 @@ export default function EditTermModal({
   open,
   record,
   projectId = 'proj-default',
+  selectedTableId = '',
   targetLanguages = [],
   fieldMap = {},
   getRecordValue,
@@ -116,10 +117,18 @@ export default function EditTermModal({
     }
     setGeneratingKw(true);
     try {
+      const payload = { text: cn, enText: en, context };
+      if (selectedTableId) {
+        payload.versionId = selectedTableId;
+        const currentId = record?.id || record?.recordId;
+        if (currentId) {
+          payload.excludeTermId = currentId;
+        }
+      }
       const res = await apiFetch(`/api/projects/${projectId}/generate-kw`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cn, enText: en, context }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -128,7 +137,11 @@ export default function EditTermModal({
       const data = await res.json();
       if (data.kw) {
         setFields(prev => ({ ...prev, KW: data.kw }));
-        toast.success(`KW 自动生成成功: ${data.kw}`);
+        toast.success(
+          data.deduplicated
+            ? `KW 自动生成并避重: ${data.kw}（原 ${data.baseKw} 已存在）`
+            : `KW 自动生成成功: ${data.kw}`
+        );
       } else {
         toast.error('生成结果为空，请手动填写');
       }
